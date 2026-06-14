@@ -278,16 +278,15 @@ export default function App() {
           {/* Logo & Slogan */}
           <div className="flex items-center space-x-3 text-left">
             <div className="w-8 h-8 bg-amber-500 rounded flex items-center justify-center text-black font-black italic flex-shrink-0 shadow-[0_0_15px_rgba(245,158,11,0.4)]">
-              S
+              W
             </div>
             <div>
               <h1 className="text-sm font-display font-bold tracking-widest text-zinc-100 uppercase flex items-center space-x-1.5">
-                <span>SONIC</span>
-                <span className="text-amber-500">MASTER</span>
-                <span className="text-[#f59e0b] font-extrabold font-mono text-[9px] bg-amber-500/10 border border-amber-500/30 px-1 rounded">PRO</span>
+                <span>Wav</span>
+                <span className="text-amber-500">Master</span>
               </h1>
               <p className="text-[10px] font-mono text-zinc-500 tracking-wider">
-                CD-GRADE DIGITAL SIGNAL COMPILATION DESK
+                BY WAVORA LIVE
               </p>
             </div>
           </div>

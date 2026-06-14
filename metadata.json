@@ -1,5 +1,5 @@
 {
-  "name": "Audio Mastering Studio",
+  "name": "WavMaster by Wavora Live",
   "description": "Professional web-based mastering studio featuring real-time interactive manual mastering (EQ, Compressor, Widener, Limiter) and intelligent AI-guided mastering with detailed acoustic analytics and professional engineering reports powered by Gemini.",
   "requestFramePermissions": [],
   "majorCapabilities": [
