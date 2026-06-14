@@ -277,8 +277,13 @@ export default function App() {
           
           {/* Logo & Slogan */}
           <div className="flex items-center space-x-3 text-left">
-            <div className="w-8 h-8 bg-amber-500 rounded flex items-center justify-center text-black font-black italic flex-shrink-0 shadow-[0_0_15px_rgba(245,158,11,0.4)]">
-              W
+            <div className="w-8 h-8 rounded overflow-hidden flex-shrink-0 shadow-[0_0_15px_rgba(245,158,11,0.4)] border border-amber-500/20">
+              <img 
+                src="/src/assets/images/wavmaster_logo_1781429770219.jpg" 
+                alt="WavMaster Logo" 
+                className="w-full h-full object-cover"
+                referrerPolicy="no-referrer"
+              />
             </div>
             <div>
               <h1 className="text-sm font-display font-bold tracking-widest text-zinc-100 uppercase flex items-center space-x-1.5">
