@@ -1,0 +1,60 @@
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@300;400;500;600;in;700&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: 'Space Grotesk', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: #050506;
+  color: #d4d4d8;
+  overflow-x: hidden;
+}
+
+/* Custom styled sliders to represent sleek DAW channel visual tracks */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: #0f0f12;
+  height: 5px;
+  border-radius: 9999px;
+  outline: none;
+  border: 1px solid #27272a;
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f59e0b;
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.1s ease;
+  border: 2px solid #09090b;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.6);
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+  background: #fbbf24;
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #f59e0b;
+  cursor: pointer;
+  transition: transform 0.1s ease, background-color 0.1s ease;
+  border: 2px solid #09090b;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.6);
+}
+
+input[type="range"]::-moz-range-thumb:hover {
+  transform: scale(1.2);
+  background: #fbbf24;
+}

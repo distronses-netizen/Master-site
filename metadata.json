@@ -1,0 +1,8 @@
+{
+  "name": "Audio Mastering Studio",
+  "description": "Professional web-based mastering studio featuring real-time interactive manual mastering (EQ, Compressor, Widener, Limiter) and intelligent AI-guided mastering with detailed acoustic analytics and professional engineering reports powered by Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
