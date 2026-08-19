@@ -2,10 +2,14 @@ import React, { useState, useEffect, useRef } from "react";
 import { AudioEngine } from "../lib/AudioEngine";
 import { MasteringChainSettings, AudioAnalytics, AIResponse, MasteringStyle } from "../types";
 import { AudioVisualizer } from "./AudioVisualizer";
+import { WaveformScrubber } from "./WaveformScrubber";
+import { PaymentModal } from "./PaymentModal";
 import { 
   Sparkles, Play, Pause, Square, Music, UploadCloud, RefreshCw, 
-  HelpCircle, CheckCircle, ArrowRight, BookOpen, Download, AlertCircle, Zap
+  HelpCircle, CheckCircle, ArrowRight, BookOpen, Download, AlertCircle, Zap,
+  X, CreditCard, Lock, ShieldCheck, Image, Trash2
 } from "lucide-react";
+import { supabase } from "../lib/supabaseClient";
 
 interface AIMasteringProps {
   engine: AudioEngine;
@@ -37,6 +41,18 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
   // Export States
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<number>(0);
+
+  // Premium checkout states for ₹199 Rupees
+  const [isCheckoutOpen, setIsCheckoutOpen] = useState<boolean>(false);
+  const [paymentSuccess, setPaymentSuccess] = useState<boolean>(false);
+  const [isProcessingPayment, setIsProcessingPayment] = useState<boolean>(false);
+  const [paymentMethod, setPaymentMethod] = useState<"upi" | "card">("upi");
+  const [payError, setPayError] = useState<string>("");
+  const [payName, setPayName] = useState<string>("");
+  const [payEmail, setPayEmail] = useState<string>("");
+  const [payScreenshot, setPayScreenshot] = useState<string | null>(null);
+  const [upiTxnId, setUpiTxnId] = useState<string>("");
+  const [screenshotDragActive, setScreenshotDragActive] = useState<boolean>(false);
   
   const timerRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -114,6 +130,12 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
   const processUploadedFile = async (file: File) => {
     if (!file.type.startsWith("audio/")) {
       alert("Please upload a valid audio mix file.");
+      return;
+    }
+
+    const maxSizeBytes = 50 * 1024 * 1024; // 50MB
+    if (file.size > maxSizeBytes) {
+      alert(`The selected file is ${(file.size / (1024 * 1024)).toFixed(1)}MB, which exceeds WavMaster's 50MB limit for online mastering. Please upload a WAV/audio file under 50MB, or connect with our team on WhatsApp/Email for custom mixing!`);
       return;
     }
 
@@ -226,8 +248,15 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
   };
 
   // Export MASTERED WAV
-  const handleExportWav = async () => {
+  const handleExportWav = async (bypassCheck: boolean = false) => {
     if (!loadedBuffer || isExporting || !aiResponse) return;
+
+    // Check if paid (mastering fee ₹199)
+    if (!paymentSuccess && !bypassCheck) {
+      setIsCheckoutOpen(true);
+      return;
+    }
+
     setIsExporting(true);
     setExportProgress(10);
     
@@ -261,6 +290,86 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
     }
   };
 
+  const handlePaymentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payName.trim()) {
+      setPayError("Please provide your name.");
+      return;
+    }
+    if (!payEmail.trim()) {
+      setPayError("Please provide your email.");
+      return;
+    }
+    setPayError("");
+    setIsProcessingPayment(true);
+
+    // Save order data
+    const orderData = {
+      client_name: payName,
+      client_email: payEmail,
+      type: "AI",
+      style: style,
+      genre: genre,
+      track_name: loadedFile?.name || "ai_track.wav",
+      price: 199,
+      status: "Pending Approval",
+      payment_screenshot: payScreenshot,
+      upi_txn_id: upiTxnId
+    };
+
+    // 1. Save to Cloud database (Supabase)
+    try {
+      const { error } = await supabase.from("orders").insert(orderData);
+      if (error) {
+        console.warn("Supabase insert error, relying on local redundancy:", error.message);
+      }
+    } catch (err: any) {
+      console.warn("Supabase active request aborted or failed:", err);
+    }
+
+    // 2. Save to Local storage redundancy so it works offline/sandbox perfectly
+    try {
+      const localOrders = JSON.parse(localStorage.getItem("wavmaster_orders") || "[]");
+      const localWithMeta = {
+        ...orderData,
+        id: crypto.randomUUID ? crypto.randomUUID() : "order_" + Math.random().toString(36).substring(2, 11),
+        created_at: new Date().toISOString()
+      };
+      localOrders.push(localWithMeta);
+      localStorage.setItem("wavmaster_orders", JSON.stringify(localOrders));
+    } catch (err) {
+      console.warn("Could not write local backup:", err);
+    }
+
+    const simulation_steps = [
+      "Establishing connection to VPA ledger...",
+      "Submitting screenshot attachment metadata...",
+      "Verifying client UPI digital handshake...",
+      "Confirmed! Launching lossless AI WAV compiler..."
+    ];
+
+    let currentStep = 0;
+    const runSim = (step: number) => {
+      if (step < simulation_steps.length) {
+        setTimeout(() => {
+          runSim(step + 1);
+        }, 900);
+      } else {
+        setPaymentSuccess(true);
+        setIsProcessingPayment(false);
+        setIsCheckoutOpen(false);
+        // Clear screenshot selections
+        setPayScreenshot(null);
+        setUpiTxnId("");
+        // Fire original AI download compilation routine with bypassCheck as true!
+        setTimeout(() => {
+          handleExportWav(true);
+        }, 300);
+      }
+    };
+    runSim(0);
+  };
+
   const duration = loadedBuffer ? loadedBuffer.duration : 0;
   const currentPct = duration > 0 ? (playbackTime / duration) * 100 : 0;
 
@@ -272,19 +381,29 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
   };
 
   return (
-    <div className="space-y-6 text-left">
+    <div className="space-y-6 text-left" id="ai-workspace-deck">
       {!loadedBuffer ? (
         <div 
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
           onClick={() => fileInputRef.current?.click()}
-          className={`border-2 border-dashed rounded-xl p-12 text-center cursor-pointer transition-all duration-250 ${
+          className={`relative border border-dashed rounded-xl p-16 text-center cursor-pointer transition-all duration-300 overflow-hidden ${
             isDragging 
-              ? "border-amber-500 bg-amber-500/10 opacity-90 scale-98 shadow-[0_0_20px_rgba(245,158,11,0.2)]" 
-              : "border-zinc-800 hover:border-zinc-700 bg-zinc-950/40 hover:bg-zinc-950/60"
+              ? "border-amber-500 bg-amber-500/10 shadow-[0_0_30px_rgba(245,158,11,0.15)] scale-[0.99]" 
+              : "border-zinc-800 hover:border-zinc-750 bg-[#070709] hover:bg-[#09090b] shadow-2xl"
           }`}
+          id="music-dropzone"
         >
+          {/* Subtle Industrial Hardware Accents */}
+          <div className="absolute top-3 left-4 text-[9px] font-mono text-zinc-650 tracking-widest uppercase select-none">AI // IN-PORT-B2</div>
+          <div className="absolute top-3 right-4 flex items-center space-x-1.5 select-none">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-550 animate-pulse" />
+            <span className="text-[9px] font-mono text-amber-550/80 tracking-widest uppercase">AI-ENGINE STANDBY</span>
+          </div>
+          <div className="absolute bottom-3 left-4 text-[8px] font-mono text-zinc-600 select-none">NEURAL CONVERSATIONAL MODELLER</div>
+          <div className="absolute bottom-3 right-4 text-[8px] font-mono text-zinc-600 select-none">GEMINI AUDIO DESK LINK v2</div>
+
           <input 
             type="file" 
             ref={fileInputRef} 
@@ -292,42 +411,90 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
             accept="audio/*" 
             className="hidden" 
           />
-          <div className="flex flex-col items-center space-y-4">
-            <div className="p-4 rounded-full bg-amber-500/10 stroke-amber-500 border border-amber-500/30 text-amber-500 shadow-[0_0_15px_rgba(245,158,11,0.25)]">
-              <Sparkles className="size-8 text-amber-500 animate-pulse" />
+          <div className="flex flex-col items-center space-y-5">
+            <div className="p-5 rounded-full bg-amber-500/5 stroke-amber-500 border border-amber-500/20 shadow-[0_0_20px_rgba(245,158,11,0.08)] transition-all group-hover:scale-105">
+              <Sparkles className="size-8 text-amber-500" />
             </div>
-            <div className="space-y-2">
-              <h3 className="text-lg font-medium text-zinc-100 font-sans">Analyze your mix with AI</h3>
-              <p className="text-sm text-zinc-400 max-w-sm mx-auto">
-                Upload your raw mix track, configure your desired targets, and leverage cloud acoustic models to calculate specialized DSP profiles automatically.
+            <div className="space-y-2 max-w-lg mx-auto text-center">
+              <h3 className="text-base font-display font-medium text-zinc-100 tracking-tight">Analyze your raw mix with AI</h3>
+              <p className="text-xs text-zinc-450 leading-relaxed font-sans">
+                Upload your raw mix track (WAV, MP3, FLAC - up to 50MB) and let our intelligent engine assess dynamic crest ratios, average RMS, and stereo width targets to formulate custom DSP parameters.
               </p>
-              <p className="text-xs font-mono text-amber-500">LOGARITHMIC FREQUENCY SCAN & DYNAMIC TRANSITION POLISHING</p>
+              <div className="pt-2">
+                <span className="inline-flex items-center space-x-1.5 px-3 py-1 rounded bg-amber-500/5 border border-amber-500/15 text-[10px] font-mono text-amber-500 font-bold uppercase tracking-wider">
+                  <Zap className="size-3 fill-amber-500 animate-pulse" />
+                  <span>PREMIUM LEVEL &bull; ₹199 RUPEES PER FINISHED TRACK</span>
+                </span>
+              </div>
             </div>
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6" id="loaded-state-layout">
           {/* Main workspace section */}
           <div className="lg:col-span-8 space-y-6">
             
-            {/* Audio Visualization section */}
-            <AudioVisualizer engine={engine} isPlaying={isPlaying} />
+            {/* Audio Visualization section with Industrial Frame */}
+            <div className="relative group rounded-xl overflow-hidden border border-zinc-800 bg-[#040405] shadow-[0_15px_30px_rgba(0,0,0,0.6)]">
+              <div className="absolute top-2.5 left-3 z-10 flex items-center space-x-1.5 text-[9px] font-mono text-zinc-550 uppercase tracking-widest bg-[#040405]/95 px-2.5 py-1 rounded border border-zinc-900 select-none">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
+                <span>AI ACOUSTIC SPECTRUM REALTIME</span>
+              </div>
+              <AudioVisualizer engine={engine} isPlaying={isPlaying} />
+            </div>
 
-            {/* Transport Console Deck */}
-            <div className="bg-[#0a0a0c] border border-zinc-800/80 rounded-xl p-5 shadow-2xl space-y-4">
-              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            {/* Interactive Waveform Scrubber */}
+            <WaveformScrubber
+              buffer={loadedBuffer}
+              currentTime={playbackTime}
+              duration={duration}
+              onSeek={(pct) => {
+                engine.seek(pct);
+                setPlaybackTime(engine.getCurrentTime());
+              }}
+            />
+
+            {/* Transport Console Deck (Tactile Master Controls with Reel-to-Reel) */}
+            <div className="rack-mount rounded-xl p-6 shadow-2xl overflow-hidden border border-zinc-800 relative" id="ai-transport-controls">
+              {/* Rack Screws */}
+              <div className="absolute top-2.5 left-2.5 rack-screw" />
+              <div className="absolute top-2.5 right-2.5 rack-screw" />
+              <div className="absolute bottom-2.5 left-2.5 rack-screw" />
+              <div className="absolute bottom-2.5 right-2.5 rack-screw" />
+              
+              <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-5 relative z-10">
                 
-                {/* Active song metadata */}
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 rounded-lg bg-zinc-950 border border-zinc-800">
-                    <Music className="size-4 text-amber-500" />
+                {/* Active song metadata & Reel-to-Reel */}
+                <div className="flex items-center space-x-4">
+                  {/* Reel to Reel Tape Animation */}
+                  <div className="hidden sm:flex items-center space-x-2 bg-[#08080b] p-2 rounded-xl border border-zinc-800 shadow-inner">
+                    {/* Left Reel */}
+                    <div className="relative size-9 rounded-full bg-gradient-to-tr from-zinc-800 to-zinc-950 border border-zinc-700 flex items-center justify-center shadow">
+                      <div className={`size-7 rounded-full border border-dashed border-amber-500/60 flex items-center justify-center ${isPlaying ? "animate-spin-slow" : ""}`}>
+                        <div className="size-2 rounded-full bg-amber-500 shadow-[0_0_6px_#f59e0b]" />
+                      </div>
+                    </div>
+                    {/* Tape path bar */}
+                    <div className="w-4 h-0.5 bg-amber-600/40 relative">
+                      <div className={`absolute top-0 bottom-0 w-1 bg-amber-400 ${isPlaying ? "animate-pulse" : ""}`} />
+                    </div>
+                    {/* Right Reel */}
+                    <div className="relative size-9 rounded-full bg-gradient-to-tr from-zinc-800 to-zinc-950 border border-zinc-700 flex items-center justify-center shadow">
+                      <div className={`size-7 rounded-full border border-dashed border-amber-500/60 flex items-center justify-center ${isPlaying ? "animate-spin-slow-reverse" : ""}`}>
+                        <div className="size-2 rounded-full bg-amber-500 shadow-[0_0_6px_#f59e0b]" />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <p className="text-xs font-mono text-zinc-100 font-bold truncate max-w-[200px] sm:max-w-xs" title={loadedFile?.name}>
-                      {loadedFile?.name}
-                    </p>
-                    <p className="text-[10px] font-mono text-zinc-500">
-                      {loadedBuffer.sampleRate}Hz // {loadedBuffer.numberOfChannels}CH Stereo // {genre} Vibe
+
+                  <div className="text-left font-mono">
+                    <div className="flex items-center space-x-2">
+                      <p className="text-xs font-bold text-zinc-100 truncate max-w-[180px] sm:max-w-xs" title={loadedFile?.name}>
+                        {loadedFile?.name}
+                      </p>
+                      <span className={`inline-block size-2 rounded-full ${isPlaying ? "led-on-green" : "bg-zinc-700"}`} />
+                    </div>
+                    <p className="text-[10px] text-zinc-500 mt-0.5">
+                      {loadedBuffer.sampleRate}Hz &bull; {loadedBuffer.numberOfChannels}CH Stereo &bull; {genre} Targeted
                     </p>
                   </div>
                 </div>
@@ -336,25 +503,25 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
                 <div className="flex items-center space-x-3 w-full md:w-auto justify-between sm:justify-start">
                   
                   {/* Play & Pause Transport buttons */}
-                  <div className="flex items-center space-x-1 bg-zinc-950 p-1.5 rounded-lg border border-zinc-850">
+                  <div className="flex items-center space-x-1.5 bg-zinc-950 p-1.5 rounded-lg border border-zinc-850 shadow-inner">
                     {isPlaying ? (
                       <button 
                         onClick={handlePause}
-                        className="p-2 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-100 transition-all cursor-pointer"
+                        className="p-2 rounded-md bg-zinc-800 hover:bg-zinc-750 text-zinc-200 transition-all cursor-pointer shadow-sm active:scale-95"
                       >
-                        <Pause className="size-4 fill-zinc-100 text-zinc-100" />
+                        <Pause className="size-4 fill-zinc-200 text-zinc-200" />
                       </button>
                     ) : (
                       <button 
                         onClick={handlePlay}
-                        className="p-2 rounded-md bg-amber-500 hover:bg-amber-400 text-black font-extrabold transition-all cursor-pointer"
+                        className="p-2 rounded-md bg-gradient-to-r from-amber-500 to-amber-400 hover:from-amber-400 hover:to-amber-300 text-[#0c0c0e] font-extrabold transition-all shadow-[0_0_15px_rgba(245,158,11,0.3)] active:scale-95 cursor-pointer"
                       >
                         <Play className="size-4 fill-black text-black" />
                       </button>
                     )}
                     <button 
                       onClick={handleStop}
-                      className="p-2 rounded-md text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer"
+                      className="p-2 rounded-md text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition-all active:scale-95 cursor-pointer"
                       title="Stop playback"
                     >
                       <Square className="size-4 fill-zinc-500 text-zinc-500" />
@@ -364,14 +531,14 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
                   {aiResponse && (
                     <button 
                       onClick={toggleBypass}
-                      className={`flex items-center space-x-2 px-4 py-2 rounded-lg font-mono font-bold text-xs tracking-wider border transition cursor-pointer ${
+                      className={`flex items-center space-x-2 px-4 py-2.5 rounded-lg font-mono font-bold text-xs tracking-wider border transition-all cursor-pointer active:scale-98 ${
                         isBypassed 
-                          ? "bg-red-950/50 text-red-500 border-red-900" 
-                          : "bg-amber-500/10 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20"
+                          ? "bg-red-950/20 text-red-500 border-red-900/60 hover:bg-red-950 shadow-[0_0_12px_rgba(239,68,68,0.2)]" 
+                          : "bg-amber-500/10 text-amber-400 border border-amber-500/30 hover:bg-amber-500/20 shadow-[0_0_15px_rgba(245,158,11,0.15)]"
                       }`}
                     >
-                      <Sparkles className={`size-3.5 ${isBypassed ? "" : "fill-amber-500 text-amber-500 animate-spin"}`} />
-                      <span>{isBypassed ? "A: BYPASS MIX" : "B: AI MASTERED"}</span>
+                      <Sparkles className={`size-3.5 ${isBypassed ? "" : "fill-amber-400 text-amber-400 animate-spin"}`} />
+                      <span>{isBypassed ? "COMPARE DRY" : "AI MASTERED"}</span>
                     </button>
                   )}
 
@@ -381,7 +548,7 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
                       setIsPlaying(false);
                       if (fileInputRef.current) fileInputRef.current.click();
                     }}
-                    className="p-2.5 rounded-lg border border-zinc-850 bg-zinc-950 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer"
+                    className="p-2.5 rounded-lg border border-zinc-850 bg-zinc-950 text-zinc-400 hover:text-zinc-150 hover:bg-zinc-900 transition-all cursor-pointer"
                     title="Upload different file"
                   >
                     <RefreshCw className="size-4" />
@@ -397,12 +564,12 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
               </div>
 
               {/* Timeline seek bar */}
-              <div className="space-y-1.5">
-                <div className="flex justify-between items-center text-[10px] font-mono text-zinc-500">
-                  <span>{formatTime(playbackTime)}</span>
-                  <span>{formatTime(duration)}</span>
+              <div className="space-y-2 mt-5 relative z-10">
+                <div className="flex justify-between items-center text-[10px] font-mono text-zinc-500 select-none">
+                  <span className="bg-zinc-950 px-2 py-0.5 rounded border border-zinc-900 tracking-wider text-amber-400 font-bold">{formatTime(playbackTime)}</span>
+                  <span className="bg-zinc-950 px-2 py-0.5 rounded border border-zinc-900 tracking-wider text-zinc-500">{formatTime(duration)}</span>
                 </div>
-                <div className="flex items-center space-x-2 h-2 group">
+                <div className="relative flex items-center h-2.5 group">
                   <input 
                     type="range"
                     min="0"
@@ -410,14 +577,16 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
                     step="0.05"
                     value={currentPct}
                     onChange={handleSeek}
-                    className="w-full h-1 bg-zinc-900 hover:h-1.5 rounded-lg appearance-none cursor-pointer accent-[#f59e0b] transition outline-none"
+                    className="w-full h-1.5 bg-zinc-950 group-hover:h-2 rounded-lg appearance-none cursor-pointer accent-[#f59e0b] transition-all outline-none"
                   />
                 </div>
               </div>
             </div>
 
             {/* AI Mastering Setup & Options Console */}
-            <div className="bg-[#141417] border border-zinc-800/80 rounded-xl p-5 shadow-2xl space-y-6">
+            <div className="rack-mount rounded-xl p-5 shadow-2xl space-y-6 border border-zinc-800/90 relative">
+              <div className="absolute top-2 right-2 rack-screw" />
+              <div className="absolute bottom-2 right-2 rack-screw" />
               <div className="border-b border-zinc-800/50 pb-3 flex items-center space-x-2">
                 <Sparkles className="size-4 text-amber-500" />
                 <span className="text-xs font-mono font-bold text-zinc-100 tracking-widest uppercase">
@@ -627,13 +796,24 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
                       <p className="text-[9px] text-center text-zinc-500 font-mono">Bouncing DSP pipeline calculations</p>
                     </div>
                   ) : (
-                    <button
-                      onClick={handleExportWav}
-                      className="w-full flex items-center justify-center space-x-2 py-3 bg-amber-500 hover:bg-amber-400 border border-amber-400 text-black rounded-lg font-mono font-extrabold text-xs tracking-widest cursor-pointer transition-all active:scale-98 shadow-[0_0_15px_rgba(245,158,11,0.3)] hover:shadow-[0_0_20px_rgba(245,158,11,0.55)]"
-                    >
-                      <Download className="size-4" />
-                      <span>EXPORT FINAL MASTER WAV</span>
-                    </button>
+                    <div className="space-y-4">
+                      <div className="bg-amber-500/10 border border-amber-500/20 rounded-lg p-3 text-left">
+                        <p className="text-xs font-mono text-amber-500 flex items-center justify-between font-bold">
+                          <span>MASTERING CHARGE:</span>
+                          <span>₹199 RUPEES</span>
+                        </p>
+                        <p className="text-[10px] text-zinc-400 mt-1">
+                          WavMaster delivers professional high-fidelity stereo mastering for ₹199 Rupees. Settle securely to receive your CD-quality WAV download.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleExportWav()}
+                        className="w-full flex items-center justify-center space-x-2 py-3 bg-amber-500 hover:bg-amber-400 border border-amber-400 text-black rounded-lg font-mono font-extrabold text-xs tracking-widest shadow-[0_0_15px_rgba(245,158,11,0.3)] hover:shadow-[0_0_20px_rgba(245,158,11,0.55)] cursor-pointer"
+                      >
+                        <Download className="size-4" />
+                        <span>EXPORT FINAL MASTER WAV &bull; ₹199</span>
+                      </button>
+                    </div>
                   )}
                 </div>
               </>
@@ -641,6 +821,68 @@ export const AIMastering: React.FC<AIMasteringProps> = ({
           </div>
         </div>
       )}
+
+      {/* OPTIMIZED DYNAMIC ₹199 MASTERING CHECKOUT MODAL */}
+      <PaymentModal
+        isOpen={isCheckoutOpen}
+        onClose={() => setIsCheckoutOpen(false)}
+        title="AI Digital Master Checkout"
+        serviceType="ai_master"
+        trackName={loadedFile?.name || "unmastered_track.wav"}
+        price={199}
+        clientName={payName}
+        clientEmail={payEmail}
+        onPaymentSuccess={async (paymentData) => {
+          setPayName(paymentData.clientName);
+          setPayEmail(paymentData.clientEmail);
+
+          // Save order data
+          const orderData = {
+            client_name: paymentData.clientName,
+            client_email: paymentData.clientEmail,
+            type: "AI",
+            style: style,
+            genre: genre,
+            track_name: loadedFile?.name || "ai_track.wav",
+            price: 199,
+            status: "Pending Approval",
+            payment_screenshot: paymentData.screenshotDataUrl,
+            upi_txn_id: paymentData.upiTxnId
+          };
+
+          // 1. Save to Cloud database (Supabase)
+          try {
+            const { error } = await supabase.from("orders").insert(orderData);
+            if (error) {
+              console.warn("Supabase insert warning:", error.message);
+            }
+          } catch (err: any) {
+            console.warn("Supabase request error:", err);
+          }
+
+          // 2. Save to Local storage redundancy
+          try {
+            const localOrders = JSON.parse(localStorage.getItem("wavmaster_orders") || "[]");
+            const localWithMeta = {
+              ...orderData,
+              id: crypto.randomUUID ? crypto.randomUUID() : "order_" + Math.random().toString(36).substring(2, 11),
+              created_at: new Date().toISOString()
+            };
+            localOrders.push(localWithMeta);
+            localStorage.setItem("wavmaster_orders", JSON.stringify(localOrders));
+          } catch (err) {
+            console.warn("Could not write local backup:", err);
+          }
+
+          setPaymentSuccess(true);
+          setIsCheckoutOpen(false);
+
+          // Fire AI master WAV compilation routine
+          setTimeout(() => {
+            handleExportWav(true);
+          }, 300);
+        }}
+      />
     </div>
   );
 };

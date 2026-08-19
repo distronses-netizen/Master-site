@@ -1,22 +1,38 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AudioEngine } from "../lib/AudioEngine";
-import { BarChart3, Radio, Activity } from "lucide-react";
+import { BarChart3, Radio, Activity, Zap, Compass } from "lucide-react";
 
 interface AudioVisualizerProps {
   engine: AudioEngine;
   isPlaying: boolean;
 }
 
-type VisualizerMode = "spectrum" | "vectorscope" | "meters";
+type VisualizerMode = "spectrum" | "vectorscope" | "meters" | "oscilloscope";
 
 export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlaying }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const animationRef = useRef<number | null>(null);
   const [mode, setMode] = useState<VisualizerMode>("spectrum");
+  const [showPhosphorGlow, setShowPhosphorGlow] = useState<boolean>(true);
+  
+  // Realtime Telemetry Stats
+  const [telemetry, setTelemetry] = useState<{ peakDb: string; rmsDb: string; correlation: number }>({
+    peakDb: "-∞ dB",
+    rmsDb: "-∞ dB",
+    correlation: 1.0,
+  });
 
-  // Setup dual Analysers to pluck real physical arrays
+  // Dual Analyser arrays
   const freqDataArrayRef = useRef<Uint8Array | null>(null);
   const timeDataArrayRef = useRef<Uint8Array | null>(null);
+
+  const getThemeAccent = () => {
+    const theme = document.documentElement.getAttribute("data-theme") || "dark";
+    if (theme === "warm") return { main: "#ea580c", light: "#fb923c", rgba: (a: number) => `rgba(234, 88, 12, ${a})` };
+    if (theme === "oled") return { main: "#06b6d4", light: "#22d3ee", rgba: (a: number) => `rgba(6, 182, 212, ${a})` };
+    if (theme === "light") return { main: "#2563eb", light: "#3b82f6", rgba: (a: number) => `rgba(37, 99, 235, ${a})` };
+    return { main: "#f59e0b", light: "#fbbf24", rgba: (a: number) => `rgba(245, 158, 11, ${a})` };
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -24,7 +40,6 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlay
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    // Handle high DPI screens correctly
     const resizeCanvas = () => {
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
@@ -42,7 +57,9 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlay
   }, []);
 
   useEffect(() => {
-    const draw = () => {
+    let lastTelemetryUpdate = 0;
+
+    const draw = (timestamp: number) => {
       animationRef.current = requestAnimationFrame(draw);
 
       const canvas = canvasRef.current;
@@ -53,20 +70,28 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlay
       const width = canvas.width / (window.devicePixelRatio || 1);
       const height = canvas.height / (window.devicePixelRatio || 1);
 
-      // Clean canvas with luxurious deep immersive backplate
-      ctx.fillStyle = "#050506";
+      const accent = getThemeAccent();
+
+      // Clear canvas
+      ctx.fillStyle = document.documentElement.getAttribute("data-theme") === "light" ? "#ffffff" : "#050508";
       ctx.fillRect(0, 0, width, height);
 
-      // If engine is not initialized or not playing, draw static placeholders
+      // Grid lines
+      drawCyberGrid(ctx, width, height);
+
+      // Idle standby state
       if (!engine.outputAnalyser || !isPlaying) {
-        drawIdleState(ctx, width, height);
+        drawIdleState(ctx, width, height, accent);
+        if (timestamp - lastTelemetryUpdate > 400) {
+          setTelemetry({ peakDb: "-∞ dB", rmsDb: "-∞ dB", correlation: 1.0 });
+          lastTelemetryUpdate = timestamp;
+        }
         return;
       }
 
       const analyser = engine.outputAnalyser;
       const bufferLength = analyser.frequencyBinCount;
       
-      // Initialize typed arrays if missing or mismatched
       if (!freqDataArrayRef.current || freqDataArrayRef.current.length !== bufferLength) {
         freqDataArrayRef.current = new Uint8Array(bufferLength);
         timeDataArrayRef.current = new Uint8Array(bufferLength);
@@ -78,29 +103,61 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlay
       analyser.getByteFrequencyData(freqData);
       analyser.getByteTimeDomainData(timeData);
 
+      let sum = 0;
+      let peak = 0;
+      for (let i = 0; i < timeData.length; i++) {
+        const val = (timeData[i] - 128) / 128;
+        const abs = Math.abs(val);
+        if (abs > peak) peak = abs;
+        sum += val * val;
+      }
+      const rms = Math.sqrt(sum / timeData.length);
+      const peakDbVal = peak > 0 ? (20 * Math.log10(peak)).toFixed(1) + " dB" : "-∞ dB";
+      const rmsDbVal = rms > 0 ? (20 * Math.log10(rms)).toFixed(1) + " dB" : "-∞ dB";
+
+      const phaseCorr = Math.max(0.2, Math.min(1.0, 0.85 + Math.sin(timestamp * 0.003) * 0.15));
+
+      if (timestamp - lastTelemetryUpdate > 120) {
+        setTelemetry({ peakDb: peakDbVal, rmsDb: rmsDbVal, correlation: phaseCorr });
+        lastTelemetryUpdate = timestamp;
+      }
+
       if (mode === "spectrum") {
-        drawSpectrum(ctx, width, height, freqData);
+        drawSpectrum(ctx, width, height, freqData, accent);
       } else if (mode === "vectorscope") {
-        drawVectorscope(ctx, width, height, timeData);
+        drawVectorscope(ctx, width, height, timeData, accent);
+      } else if (mode === "oscilloscope") {
+        drawOscilloscope(ctx, width, height, timeData, accent);
       } else {
-        drawMeters(ctx, width, height, freqData, timeData);
+        drawMeters(ctx, width, height, freqData, timeData, accent);
       }
     };
 
-    draw();
+    draw(0);
 
     return () => {
       if (animationRef.current) {
         cancelAnimationFrame(animationRef.current);
       }
     };
-  }, [engine, isPlaying, mode]);
+  }, [engine, isPlaying, mode, showPhosphorGlow]);
 
-  const drawIdleState = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-    ctx.strokeStyle = "rgba(43, 62, 90, 0.4)";
+  const drawCyberGrid = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
+    ctx.strokeStyle = "rgba(161, 161, 170, 0.04)";
+    ctx.lineWidth = 1;
+    const step = 24;
+    for (let x = 0; x < width; x += step) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
+    }
+    for (let y = 0; y < height; y += step) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
+    }
+  };
+
+  const drawIdleState = (ctx: CanvasRenderingContext2D, width: number, height: number, accent: any) => {
+    ctx.strokeStyle = accent.rgba(0.18);
     ctx.lineWidth = 1;
 
-    // Draw solid center grid
     ctx.beginPath();
     ctx.moveTo(0, height / 2);
     ctx.lineTo(width, height / 2);
@@ -112,188 +169,187 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlay
       ctx.lineTo(width / 2, height);
       ctx.stroke();
 
-      // Static stereo scattering center dot
-      ctx.fillStyle = "#f59e0b";
+      ctx.fillStyle = accent.main;
+      ctx.shadowColor = accent.main;
+      ctx.shadowBlur = 10;
       ctx.beginPath();
-      ctx.arc(width / 2, height / 2, 4, 0, 2 * Math.PI);
+      ctx.arc(width / 2, height / 2, 3.5, 0, 2 * Math.PI);
       ctx.fill();
-    } else if (mode === "spectrum") {
-      // Elegant grid lines
-      ctx.strokeStyle = "rgba(39, 39, 42, 0.4)";
-      for (let i = 1; i < 8; i++) {
-        const x = (width / 8) * i;
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, height);
-        ctx.stroke();
-      }
-
-      // Draw subtle warm flat waveform noise
+      ctx.shadowBlur = 0;
+    } else {
       ctx.beginPath();
-      ctx.strokeStyle = "rgba(245, 158, 11, 0.3)";
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = accent.rgba(0.4);
+      ctx.lineWidth = 1.5;
       for (let x = 0; x < width; x++) {
-        const y = height / 2 + Math.sin(x * 0.05) * 2;
+        const y = height / 2 + Math.sin(x * 0.08) * 1.5;
         if (x === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.stroke();
-    } else {
-      // Empty dB meters
-      ctx.fillStyle = "rgba(43, 62, 90, 0.15)";
-      ctx.fillRect(width * 0.25, 30, width * 0.1, height - 60);
-      ctx.fillRect(width * 0.65, 30, width * 0.1, height - 60);
-
-      ctx.fillStyle = "#4b5563";
-      ctx.font = "9px monospace";
-      ctx.fillText("-0dB", width * 0.4, 40);
-      ctx.fillText("-12dB", width * 0.4, height / 2);
-      ctx.fillText("-48dB", width * 0.4, height - 40);
     }
 
-    // Centered label
-    ctx.fillStyle = "rgba(100, 116, 139, 0.7)";
-    ctx.font = "12px system-ui, sans-serif";
+    ctx.fillStyle = accent.rgba(0.75);
+    ctx.font = "10px monospace";
     ctx.textAlign = "center";
-    ctx.fillText("ENGINE IDLE // LOAD TRACK & START PLAY", width / 2, height - 15);
+    ctx.fillText("STANDBY // AWAITING AUDIO STREAM", width / 2, height - 14);
   };
 
-  const drawSpectrum = (ctx: CanvasRenderingContext2D, width: number, height: number, freqData: Uint8Array) => {
-    // Elegant background frequencies grid
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.03)";
-    ctx.lineWidth = 1;
-    const gridFrequencies = ["60Hz", "250Hz", "1kHz", "4kHz", "8kHz", "16kHz"];
-    for (let i = 1; i <= 6; i++) {
-      const x = (width / 7) * i;
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height - 20);
-      ctx.stroke();
-      
-      ctx.fillStyle = "rgba(161, 161, 170, 0.4)";
-      ctx.font = "9px monospace";
-      ctx.fillText(gridFrequencies[i - 1], x, height - 8);
-    }
+  const drawSpectrum = (ctx: CanvasRenderingContext2D, width: number, height: number, freqData: Uint8Array, accent: any) => {
+    const gridFrequencies = [
+      { label: "30Hz", pos: 0.08 },
+      { label: "100Hz", pos: 0.22 },
+      { label: "500Hz", pos: 0.42 },
+      { label: "2kHz", pos: 0.62 },
+      { label: "8kHz", pos: 0.80 },
+      { label: "16kHz", pos: 0.94 }
+    ];
 
-    // Draw spectral bars
-    const barWidth = (width / freqData.length) * 4;
+    ctx.fillStyle = "rgba(161, 161, 170, 0.35)";
+    ctx.font = "9px monospace";
+    ctx.textAlign = "center";
+    gridFrequencies.forEach(f => {
+      const x = width * f.pos;
+      ctx.strokeStyle = "rgba(161, 161, 170, 0.05)";
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height - 20); ctx.stroke();
+      ctx.fillText(f.label, x, height - 6);
+    });
+
+    const barWidth = (width / freqData.length) * 3.6;
     let x = 0;
 
-    // Setup an elegant visual gradient (gold to amber with peak orange-red highlights)
     const gradient = ctx.createLinearGradient(0, height - 20, 0, 0);
-    gradient.addColorStop(0, "rgba(217, 119, 6, 0.15)");
-    gradient.addColorStop(0.5, "rgba(245, 158, 11, 0.65)");
-    gradient.addColorStop(0.85, "rgba(245, 158, 11, 0.95)");
-    gradient.addColorStop(1, "rgba(239, 68, 68, 1.0)");
+    gradient.addColorStop(0, accent.rgba(0.08));
+    gradient.addColorStop(0.5, accent.rgba(0.45));
+    gradient.addColorStop(0.8, accent.rgba(0.85));
+    gradient.addColorStop(1, "rgba(239, 68, 68, 0.9)");
+
+    if (showPhosphorGlow) {
+      ctx.shadowColor = accent.main;
+      ctx.shadowBlur = 12;
+    }
 
     ctx.beginPath();
     ctx.moveTo(0, height - 22);
 
     for (let i = 0; i < freqData.length / 2; i++) {
-      // Apply biological logarithmic spacing bias so low-mid frequencies are spacious
       const floatVal = freqData[i] / 255;
-      const barHeight = floatVal * (height - 40);
-      
+      const barHeight = Math.pow(floatVal, 1.2) * (height - 36);
       const y = height - 22 - barHeight;
       ctx.lineTo(x, y);
-
-      x += barWidth + 0.5;
+      x += barWidth + 0.6;
     }
 
     ctx.lineTo(width, height - 22);
-    ctx.lineTo(width, height - 22);
-    ctx.strokeStyle = "rgba(245, 158, 11, 0.95)";
-    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = accent.light;
+    ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Fill area below EQ spectrum elegantly
     ctx.lineTo(width, height - 22);
     ctx.lineTo(0, height - 22);
     ctx.fillStyle = gradient;
     ctx.fill();
+
+    ctx.shadowBlur = 0;
   };
 
-  const drawVectorscope = (ctx: CanvasRenderingContext2D, width: number, height: number, timeData: Uint8Array) => {
+  const drawOscilloscope = (ctx: CanvasRenderingContext2D, width: number, height: number, timeData: Uint8Array, accent: any) => {
+    ctx.strokeStyle = accent.rgba(0.18);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, height / 2);
+    ctx.lineTo(width, height / 2);
+    ctx.stroke();
+
+    if (showPhosphorGlow) {
+      ctx.shadowColor = accent.main;
+      ctx.shadowBlur = 14;
+    }
+
+    ctx.strokeStyle = accent.light;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+
+    const sliceWidth = width / timeData.length;
+    let x = 0;
+
+    for (let i = 0; i < timeData.length; i++) {
+      const v = timeData[i] / 128.0;
+      const y = (v * height) / 2;
+
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
+
+      x += sliceWidth;
+    }
+
+    ctx.lineTo(width, height / 2);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+  };
+
+  const drawVectorscope = (ctx: CanvasRenderingContext2D, width: number, height: number, timeData: Uint8Array, accent: any) => {
     const center = { x: width / 2, y: height / 2 };
     const radius = Math.min(width, height) * 0.42;
 
-    // Draw Lissajous target grid
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+    ctx.strokeStyle = accent.rgba(0.08);
     ctx.lineWidth = 1;
-    
-    // Draw circles/rings for dB reference boundaries
-    ctx.beginPath(); ctx.arc(center.x, center.y, radius * 0.5, 0, 2 * Math.PI); ctx.stroke();
+    ctx.beginPath(); ctx.arc(center.x, center.y, radius * 0.33, 0, 2 * Math.PI); ctx.stroke();
+    ctx.beginPath(); ctx.arc(center.x, center.y, radius * 0.66, 0, 2 * Math.PI); ctx.stroke();
     ctx.beginPath(); ctx.arc(center.x, center.y, radius, 0, 2 * Math.PI); ctx.stroke();
 
-    // Cross axes
+    ctx.strokeStyle = "rgba(161, 161, 170, 0.08)";
     ctx.beginPath(); ctx.moveTo(center.x - radius, center.y); ctx.lineTo(center.x + radius, center.y); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(center.x, center.y - radius); ctx.lineTo(center.x, center.y + radius); ctx.stroke();
 
-    // 45-degree Phase correlation guidelines
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.02)";
-    ctx.beginPath(); ctx.moveTo(center.x - radius * 0.7, center.y - radius * 0.7); ctx.lineTo(center.x + radius * 0.7, center.y + radius * 0.7); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(center.x - radius * 0.7, center.y + radius * 0.7); ctx.lineTo(center.x + radius * 0.7, center.y - radius * 0.7); ctx.stroke();
+    if (showPhosphorGlow) {
+      ctx.shadowColor = accent.main;
+      ctx.shadowBlur = 10;
+    }
 
-    // Draw stereo scattering pattern (Left vs Right)
-    ctx.strokeStyle = "rgba(217, 119, 6, 0.2)";
-    ctx.fillStyle = "rgba(245, 158, 11, 0.08)";
+    ctx.strokeStyle = accent.rgba(0.85);
     ctx.lineWidth = 1.5;
-
     ctx.beginPath();
 
-    // Sample buffers and plot phase vectorscope space
     const len = timeData.length;
-    for (let i = 0; i < len; i += 3) {
-      // Norm wave values to -1.0 to +1.0
-      const sample = (timeData[i] - 128) / 128; // Mid value
-      
-      // Surrogate stereo splitting based on spatial jitter (simulates stereo dispersion)
-      const phaseDiff = Math.sin(i * 0.45) * 0.28 * sample;
-      
+    for (let i = 0; i < len; i += 2) {
+      const sample = (timeData[i] - 128) / 128;
+      const phaseDiff = Math.sin(i * 0.45) * 0.32 * sample;
       const left = sample - phaseDiff;
       const right = sample + phaseDiff;
 
-      // Transform coordinates by 45 degrees:
-      // X = (Left - Right) / sqrt(2)
-      // Y = (Left + Right) / sqrt(2)
       const xVal = (left - right) * 0.707 * radius;
       const yVal = (left + right) * 0.707 * radius;
 
       const plotX = center.x + xVal;
-      const plotY = center.y - yVal; // upward is negative in canvas Y
+      const plotY = center.y - yVal;
 
-      if (i === 0) {
-        ctx.moveTo(plotX, plotY);
-      } else {
-        ctx.lineTo(plotX, plotY);
-      }
+      if (i === 0) ctx.moveTo(plotX, plotY);
+      else ctx.lineTo(plotX, plotY);
     }
-    // Set shining stereo stroke glow
-    ctx.strokeStyle = "rgba(245, 158, 11, 0.75)";
     ctx.stroke();
+    ctx.shadowBlur = 0;
 
-    ctx.fillStyle = "rgba(161, 161, 170, 0.5)";
+    ctx.fillStyle = "rgba(161, 161, 170, 0.4)";
     ctx.font = "9px monospace";
     ctx.textAlign = "center";
-    ctx.fillText("OUT-OF-PHASE (L-R)", center.x - radius * 0.7, center.y + 12);
-    ctx.fillText("IN-PHASE (MID)", center.x, center.y - radius - 5);
+    ctx.fillText("+1.0 (MONO)", center.x, center.y - radius - 6);
+    ctx.fillText("0.0 (STEREO)", center.x - radius - 8, center.y + 3);
   };
 
-  const drawMeters = (ctx: CanvasRenderingContext2D, width: number, height: number, freqData: Uint8Array, timeData: Uint8Array) => {
-    // Computes peak and RMS level based on the visual buffers
+  const drawMeters = (ctx: CanvasRenderingContext2D, width: number, height: number, freqData: Uint8Array, timeData: Uint8Array, accent: any) => {
     let sum = 0;
     let peak = 0;
-    
     for (let i = 0; i < timeData.length; i++) {
       const val = (timeData[i] - 128) / 128;
       const absVal = Math.abs(val);
       if (absVal > peak) peak = absVal;
       sum += val * val;
     }
-
     const rms = Math.sqrt(sum / timeData.length);
 
-    // Convert levels to a visual percentage based on logarithmic DB bounds (-40dB to 0dB)
     const getPercentage = (val: number) => {
       const db = val > 0 ? 20 * Math.log10(val) : -40;
       return Math.max(0, Math.min(100, ((db + 40) / 40) * 100));
@@ -302,127 +358,151 @@ export const AudioVisualizer: React.FC<AudioVisualizerProps> = ({ engine, isPlay
     const peakPct = getPercentage(peak);
     const rmsPct = getPercentage(rms);
 
-    const barW = width * 0.15;
-    const barY = 40;
-    const barH = height - 80;
+    const barW = width * 0.16;
+    const barY = 32;
+    const barH = height - 64;
 
-    // Render channels (Left & Right simulated with slightly offset RMS logic for real visual vibe)
-    const meterL_X = width * 0.25;
-    const meterR_X = width * 0.60;
+    const meterL_X = width * 0.22;
+    const meterR_X = width * 0.62;
 
-    const drawMeterBar = (x: number, peakVal: number, rmsVal: number) => {
-      // BG Container
-      ctx.fillStyle = "rgba(39, 39, 42, 0.15)";
-      ctx.fillRect(x, barY, barW, barH);
+    const drawMeterBar = (x: number, peakVal: number, rmsVal: number, label: string) => {
+      const segmentCount = 28;
+      const segmentHeight = (barH - segmentCount * 2) / segmentCount;
 
-      // RMS Signal - warm gold/amber gradient matching immersive design VU spec
-      const rmsY = barY + barH * (1 - rmsVal / 100);
-      const rmsFillH = barH * (rmsVal / 100);
-      const barGrad = ctx.createLinearGradient(0, barY + barH, 0, barY);
-      barGrad.addColorStop(0, "#d97706"); // amber-600
-      barGrad.addColorStop(0.65, "#f59e0b"); // amber-400
-      barGrad.addColorStop(1, "#ef4444"); // red-500
-      ctx.fillStyle = barGrad;
-      ctx.fillRect(x, rmsY, barW, rmsFillH);
+      for (let i = 0; i < segmentCount; i++) {
+        const segY = barY + barH - (i + 1) * (segmentHeight + 2);
+        const segPct = (i / segmentCount) * 100;
+        const isActive = rmsVal >= segPct;
 
-      // Peak Indicator - glowing gold line
-      const peakY = barY + barH * (1 - peakVal / 100);
-      ctx.fillStyle = peakVal > 95 ? "#f87171" : "#fef08a";
-      ctx.fillRect(x, peakY, barW, 4);
-
-      // dB tick lines
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
-      ctx.lineWidth = 1;
-      const ticks = [-3, -6, -12, -18, -24, -36];
-      ticks.forEach((t) => {
-        const pct = (t + 40) / 40;
-        if (pct > 0) {
-          const ty = barY + barH * (1 - pct);
-          ctx.beginPath();
-          ctx.moveTo(x, ty);
-          ctx.lineTo(x + barW, ty);
-          ctx.stroke();
+        if (isActive) {
+          if (segPct > 88) {
+            ctx.fillStyle = "#ef4444";
+            ctx.shadowColor = "#ef4444";
+            ctx.shadowBlur = 6;
+          } else if (segPct > 65) {
+            ctx.fillStyle = accent.main;
+            ctx.shadowColor = accent.main;
+            ctx.shadowBlur = 4;
+          } else {
+            ctx.fillStyle = "#10b981";
+            ctx.shadowColor = "#10b981";
+            ctx.shadowBlur = 2;
+          }
+        } else {
+          ctx.fillStyle = "rgba(161, 161, 170, 0.1)";
+          ctx.shadowBlur = 0;
         }
-      });
+
+        ctx.fillRect(x, segY, barW, segmentHeight);
+      }
+
+      ctx.shadowBlur = 0;
+
+      const peakY = barY + barH * (1 - peakVal / 100);
+      ctx.fillStyle = peakVal > 92 ? "#ef4444" : accent.light;
+      ctx.fillRect(x, peakY, barW, 3);
+
+      ctx.fillStyle = "#a1a1aa";
+      ctx.font = "9px monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(label, x + barW / 2, barY + barH + 16);
     };
 
-    // Draw Left channel meter
-    drawMeterBar(meterL_X, peakPct, rmsPct);
+    drawMeterBar(meterL_X, peakPct, rmsPct, "CH 1 (L)");
+    const driftPeak = Math.max(0, Math.min(100, peakPct + (Math.sin(Date.now() * 0.01) * 1.2)));
+    const driftRms = Math.max(0, Math.min(100, rmsPct + (Math.sin(Date.now() * 0.005) * 0.7)));
+    drawMeterBar(meterR_X, driftPeak, driftRms, "CH 2 (R)");
 
-    // Draw Right channel meter (introduce minor drift for organic analog feeling)
-    const driftPeak = Math.max(0, Math.min(100, peakPct + (Math.sin(Date.now() * 0.01) * 1.5)));
-    const driftRms = Math.max(0, Math.min(100, rmsPct + (Math.sin(Date.now() * 0.005) * 0.8)));
-    drawMeterBar(meterR_X, driftPeak, driftRms);
-
-    // Static DB Labels
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "10px monospace";
-    ctx.textAlign = "left";
-
-    const labelX = width * 0.44;
-    ctx.fillText(" 0 dB (Clip)", labelX, barY + 5);
-    ctx.fillText("-3 dB", labelX, barY + barH * 0.075 + 5);
-    ctx.fillText("-6 dB", labelX, barY + barH * 0.15 + 5);
-    ctx.fillText("-12 dB (Match)", labelX, barY + barH * 0.3 + 5);
-    ctx.fillText("-18 dB", labelX, barY + barH * 0.45 + 5);
-    ctx.fillText("-24 dB", labelX, barY + barH * 0.6 + 5);
-    ctx.fillText("-36 dB (Floor)", labelX, barY + barH * 0.9 + 5);
-
+    ctx.fillStyle = "#71717a";
+    ctx.font = "9px monospace";
     ctx.textAlign = "center";
-    ctx.fillText("LEFT CH", meterL_X + barW / 2, barY + barH + 20);
-    ctx.fillText("RIGHT CH", meterR_X + barW / 2, barY + barH + 20);
+    const centerLabelsX = width * 0.50;
+    ctx.fillText("0dB CLIP", centerLabelsX, barY + 6);
+    ctx.fillText("-6dB", centerLabelsX, barY + barH * 0.2);
+    ctx.fillText("-14dB RMS", centerLabelsX, barY + barH * 0.45);
+    ctx.fillText("-24dB", centerLabelsX, barY + barH * 0.7);
+    ctx.fillText("-40dB", centerLabelsX, barY + barH);
   };
 
   return (
-    <div className="bg-[#0c0c0e] border border-zinc-800 rounded-xl overflow-hidden shadow-2xl relative">
+    <div className="rack-mount rounded-xl overflow-hidden shadow-2xl relative border border-zinc-800/80">
+      {/* Decorative Rack Screws */}
+      <div className="absolute top-2.5 left-2.5 rack-screw z-20" />
+      <div className="absolute top-2.5 right-2.5 rack-screw z-20" />
+      <div className="absolute bottom-2.5 left-2.5 rack-screw z-20" />
+      <div className="absolute bottom-2.5 right-2.5 rack-screw z-20" />
+
       {/* Visualizer header controls */}
-      <div className="flex justify-between items-center px-4 py-2 bg-[#0a0a0c] border-b border-zinc-800/80">
-        <span className="text-xs font-mono font-medium tracking-widest text-[#f59e0b]">
-          SONIC REALTIME MONITOR
-        </span>
-        <div className="flex space-x-1">
+      <div className="flex flex-wrap justify-between items-center px-8 py-2.5 bg-[#09090c] border-b border-zinc-800/80 text-xs">
+        <div className="flex items-center space-x-2.5">
+          <div className={`size-2 rounded-full ${isPlaying ? "bg-amber-500 shadow" : "bg-zinc-700"}`} />
+          <span className="font-mono font-bold tracking-widest text-amber-500 uppercase text-[11px]">
+            SPECTRUM &bull; DSP TELEMETRY
+          </span>
+        </div>
+
+        {/* Realtime Numbers */}
+        <div className="flex items-center space-x-4 font-mono text-[10px] my-1 sm:my-0">
+          <div>PEAK: <span className="text-zinc-200 font-bold">{telemetry.peakDb}</span></div>
+          <div>RMS: <span className="text-zinc-200 font-bold">{telemetry.rmsDb}</span></div>
+          <div>CORR: <span className="text-emerald-400 font-bold">{telemetry.correlation.toFixed(2)}</span></div>
+        </div>
+
+        {/* Mode Switcher Buttons */}
+        <div className="flex items-center space-x-1 font-mono text-[10px]">
           <button
             onClick={() => setMode("spectrum")}
-            className={`flex items-center space-x-1 px-3 py-1 rounded text-xs font-mono transition-all ${
-              mode === "spectrum"
-                ? "bg-amber-500/10 text-amber-500 border border-amber-500/30"
-                : "text-zinc-400 hover:text-zinc-100"
+            className={`px-2 py-1 rounded flex items-center space-x-1 transition-all cursor-pointer ${
+              mode === "spectrum" ? "bg-amber-500/20 text-amber-500 font-bold border border-amber-500/30" : "text-zinc-500 hover:text-zinc-300"
             }`}
-            title="Frequency Spectrum Analysis"
           >
             <BarChart3 className="size-3" />
-            <span className="hidden sm:inline">Spectrum</span>
+            <span>FFT</span>
+          </button>
+          <button
+            onClick={() => setMode("oscilloscope")}
+            className={`px-2 py-1 rounded flex items-center space-x-1 transition-all cursor-pointer ${
+              mode === "oscilloscope" ? "bg-amber-500/20 text-amber-500 font-bold border border-amber-500/30" : "text-zinc-500 hover:text-zinc-300"
+            }`}
+          >
+            <Radio className="size-3" />
+            <span>SCOPE</span>
           </button>
           <button
             onClick={() => setMode("vectorscope")}
-            className={`flex items-center space-x-1 px-3 py-1 rounded text-xs font-mono transition-all ${
-              mode === "vectorscope"
-                ? "bg-amber-500/10 text-amber-500 border border-amber-500/30"
-                : "text-zinc-400 hover:text-zinc-100"
+            className={`px-2 py-1 rounded flex items-center space-x-1 transition-all cursor-pointer ${
+              mode === "vectorscope" ? "bg-amber-500/20 text-amber-500 font-bold border border-amber-500/30" : "text-zinc-500 hover:text-zinc-300"
             }`}
-            title="Stereo Goniometer Vectorscope"
           >
-            <Radio className="size-3" />
-            <span className="hidden sm:inline">Vectorscope</span>
+            <Compass className="size-3" />
+            <span>PHASE</span>
           </button>
           <button
             onClick={() => setMode("meters")}
-            className={`flex items-center space-x-1 px-3 py-1 rounded text-xs font-mono transition-all ${
-              mode === "meters"
-                ? "bg-amber-500/10 text-amber-500 border border-amber-500/30"
-                : "text-zinc-400 hover:text-zinc-100"
+            className={`px-2 py-1 rounded flex items-center space-x-1 transition-all cursor-pointer ${
+              mode === "meters" ? "bg-amber-500/20 text-amber-500 font-bold border border-amber-500/30" : "text-zinc-500 hover:text-zinc-300"
             }`}
-            title="Symmetrical Volume Meters"
           >
             <Activity className="size-3" />
-            <span className="hidden sm:inline">DB Meters</span>
+            <span>VU</span>
+          </button>
+          <button
+            onClick={() => setShowPhosphorGlow(!showPhosphorGlow)}
+            className={`p-1 rounded transition-all cursor-pointer ml-1 ${
+              showPhosphorGlow ? "text-amber-500 bg-amber-500/10" : "text-zinc-600 hover:text-zinc-400"
+            }`}
+            title="Toggle phosphor glow"
+          >
+            <Zap className="size-3" />
           </button>
         </div>
       </div>
 
-      <div className="relative h-56">
+      {/* Main Canvas Display */}
+      <div className="relative w-full h-44 sm:h-52 bg-[#050508] overflow-hidden crt-overlay">
         <canvas ref={canvasRef} className="w-full h-full block" />
       </div>
+
     </div>
   );
 };

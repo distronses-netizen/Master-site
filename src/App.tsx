@@ -3,16 +3,32 @@ import { AudioEngine } from "./lib/AudioEngine";
 import { DEFAULT_SETTINGS, AudioAnalytics } from "./types";
 import { ManualMastering } from "./components/ManualMastering";
 import { AIMastering } from "./components/AIMastering";
+import { ProfessionalDesk } from "./components/ProfessionalDesk";
+import { AdminPanel } from "./components/AdminPanel";
 import { supabase } from "./lib/supabaseClient";
 import { 
   Sparkles, Sliders, HelpCircle, Server,
-  GitBranch, Music, Lock,
-  Cloud, Database, Trash2, Check, RefreshCw
+  GitBranch, Music, Lock, Palette, Sun, Moon, Flame, Zap
 } from "lucide-react";
 
+export type ThemeMode = "dark" | "warm" | "oled" | "light";
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState<"manual" | "ai">("manual");
+  const [activeTab, setActiveTab] = useState<"manual" | "ai" | "pro">("manual");
+  const [isAdminOpen, setIsAdminOpen] = useState<boolean>(false);
   
+  // Dynamic Studio Theme Switcher
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const saved = localStorage.getItem("wavmaster_theme") as ThemeMode;
+    return saved && ["dark", "warm", "oled", "light"].includes(saved) ? saved : "dark";
+  });
+
+  // Apply data-theme attribute on document root
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("wavmaster_theme", theme);
+  }, [theme]);
+
   // Shared persistent session assets
   const [loadedBuffer, setLoadedBuffer] = useState<AudioBuffer | null>(null);
   const [loadedFile, setLoadedFile] = useState<File | null>(null);
@@ -24,9 +40,6 @@ export default function App() {
   const [uploadStatus, setUploadStatus] = useState<string>("");
   const [cloudTracks, setCloudTracks] = useState<any[]>([]);
   const [cloudProjects, setCloudProjects] = useState<any[]>([]);
-  const [isSyncingCloud, setIsSyncingCloud] = useState<boolean>(false);
-  const [isLoadingFromCloud, setIsLoadingFromCloud] = useState<boolean>(false);
-  const [loadingTrackName, setLoadingTrackName] = useState<string>("");
 
   // Keep AudioEngine persistent across re-mount cycles
   const engineRef = useRef<AudioEngine>(null!);
@@ -42,6 +55,18 @@ export default function App() {
       }
     }, 1000);
     return () => clearInterval(checkCtx);
+  }, []);
+
+  // Global keyboard shortcut (Ctrl+Shift+A or Alt+A) to open hidden admin panel
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "a") || (e.altKey && e.key.toLowerCase() === "a")) {
+        e.preventDefault();
+        setIsAdminOpen(prev => !prev);
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
   }, []);
 
   // Fetch Supabase files list on mount
@@ -66,57 +91,41 @@ export default function App() {
     }
   };
 
-  // Fetch file list from public bucket
   const fetchSupabaseFileList = async () => {
-    setIsSyncingCloud(true);
     try {
       const { data, error } = await supabase.storage
         .from("audio-tracks")
-        .list("", {
-          limit: 100,
-          sortBy: { column: "created_at", order: "desc" },
-        });
+        .list("", { limit: 50, sortBy: { column: "created_at", order: "desc" } });
 
-      if (error) {
-        console.warn("Could not list tracks (bucket may not exist or setup required):", error.message);
-        setCloudTracks([]);
-        return;
-      }
-
-      if (data) {
-        // Form tracks with their direct public URL
-        const tracksWithUrls = data
-          .filter(item => item.name !== ".emptyFolderPlaceholder")
-          .map(item => {
+      if (!error && data) {
+        const publicTracks = data
+          .filter(file => file.name !== ".emptyFolderPlaceholder")
+          .map(file => {
             const { data: urlData } = supabase.storage
               .from("audio-tracks")
-              .getPublicUrl(item.name);
+              .getPublicUrl(file.name);
+
             return {
-              name: item.name,
-              id: item.id,
-              created_at: item.created_at,
-              size: item.metadata?.size || 0,
+              name: file.name,
+              id: file.id,
+              created_at: file.created_at,
               url: urlData.publicUrl,
+              size: file.metadata?.size || 0
             };
           });
-        setCloudTracks(tracksWithUrls);
+        setCloudTracks(publicTracks);
       }
     } catch (err) {
-      console.warn("Supabase tracks synching error:", err);
-    } finally {
-      setIsSyncingCloud(false);
+      console.warn("Supabase fetch list warning:", err);
     }
   };
 
-  // Upload track to Supabase 'audio-tracks' bucket
   const uploadTrackToSupabase = async (file: File) => {
     setIsUploading(true);
-    setUploadStatus("Streaming file to bucket...");
+    setUploadStatus("Syncing audio to Wave.Cloud...");
     try {
-      // Create a unique name to prevent collisions
-      const timestamp = Date.now();
-      const cleanName = file.name.replace(/[^a-zA-Z0-9.]/g, "_");
-      const fileName = `${timestamp}_${cleanName}`;
+      const sanitizedName = file.name.replace(/[^a-zA-Z0-9.-]/g, "_");
+      const fileName = `${Date.now()}_${sanitizedName}`;
 
       const { error: uploadError } = await supabase.storage
         .from("audio-tracks")
@@ -130,12 +139,8 @@ export default function App() {
       }
 
       setUploadStatus("Cloud synced successfully!");
-      // Briefly delay fading the message
       setTimeout(() => setUploadStatus(""), 4000);
-      
-      // Refresh list
       await fetchSupabaseFileList();
-      
       return fileName;
     } catch (err: any) {
       console.error("Supabase Storage Upload Error:", err);
@@ -148,18 +153,16 @@ export default function App() {
 
   const handleSaveProject = async (projectName: string, settings: any) => {
     if (!loadedFile) {
-        alert("Load a track first before saving a project.");
-        return;
+      alert("Load a track first before saving a project.");
+      return;
     }
     
     setIsUploading(true);
     setUploadStatus("Saving project configuration...");
     try {
-      // Get the url for the current loaded file... if we don't have it, we upload it again.
       let url = "";
       let uploadedFileName = loadedFile.name;
       
-      // Look for the loaded track in cloud tracks to find its public URL
       const existingCloudTrack = cloudTracks.find(t => t.name.includes(loadedFile.name) || loadedFile.name.includes(t.name.split('_').pop()!));
       
       if (existingCloudTrack) {
@@ -194,133 +197,138 @@ export default function App() {
     }
   };
 
-  // Load cloud track directly into active compilation deck
-  const handleLoadFromCloud = async (track: { name: string; url: string }, projectSettings?: any) => {
-    setIsLoadingFromCloud(true);
-    setLoadingTrackName(track.name);
-    try {
-      setEngineStatus("DOWNLOADING ASSET...");
-      const response = await fetch(track.url);
-      if (!response.ok) {
-        throw new Error(`Cloud fetched request failed: ${response.status}`);
-      }
-      const arrayBuffer = await response.arrayBuffer();
-      const audioCtx = engineRef.current.initContext();
-      const decodedBuffer = await audioCtx.decodeAudioData(arrayBuffer);
-      engineRef.current.setAudioBuffer(decodedBuffer);
-      
-      if (projectSettings) {
-        engineRef.current.updateSettings(projectSettings);
-      }
-      
-      // Compute analytics
-      const analytics = AudioEngine.analyzeBuffer(decodedBuffer);
-      
-      // Create a dummy File reference
-      const file = new File([new Blob([arrayBuffer])], track.name, { type: "audio/wav" });
-      
-      // Trigger update but skip duplicate upload
-      setLoadedBuffer(decodedBuffer);
-      setLoadedFile(file);
-      setLoadedAnalytics(analytics);
-      setEngineStatus("STATE OK");
-    } catch (err: any) {
-      console.error("Cloud track decode error:", err);
-      alert("Error parsing audio stream from Wave.Cloud: " + err.message);
-    } finally {
-      setIsLoadingFromCloud(false);
-      setLoadingTrackName("");
-    }
-  };
-
-  // Delete cloud track from storage public bucket
-  const handleDeleteFromCloud = async (trackName: string) => {
-    if (!window.confirm(`Are you sure you want to permanently delete "${trackName}" from Wave.Cloud?`)) {
-      return;
-    }
-    try {
-      const { error } = await supabase.storage
-        .from("audio-tracks")
-        .remove([trackName]);
-
-      if (error) {
-        throw error;
-      }
-      await fetchSupabaseFileList();
-    } catch (err: any) {
-      console.error("Deletion failure:", err);
-      alert("Failed to delete track: " + err.message);
-    }
-  };
-
   // Central tracking callback
   const handleTrackLoaded = (buffer: AudioBuffer, file: File, analytics: AudioAnalytics, skipCloudUpload?: boolean) => {
     setLoadedBuffer(buffer);
     setLoadedFile(file);
     setLoadedAnalytics(analytics);
 
-    // If this uploaded asset is not coming from Supabase download, stream it to our storage bucket
     if (!skipCloudUpload) {
       uploadTrackToSupabase(file);
     }
   };
 
   return (
-    <div className="flex flex-col min-h-screen bg-[#050506] text-zinc-300 font-sans">
+    <div className="flex flex-col min-h-screen bg-[#050506] text-zinc-300 font-sans transition-colors duration-200">
       
-      {/* Visual background ambient gradient panels */}
-      <div className="absolute top-0 left-0 right-0 h-64 bg-gradient-to-b from-amber-950/10 via-[#050506]/5 to-transparent pointer-events-none" />
-
       {/* Main Studio Navigation Header */}
-      <header className="border-b border-zinc-800/50 bg-[#0a0a0c] backdrop-blur-md sticky top-0 z-40">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex flex-col sm:flex-row justify-between items-center gap-4">
+      <header className="border-b border-zinc-800/60 bg-[#0a0a0c] backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-col md:flex-row justify-between items-center gap-3">
           
-          {/* Logo & Slogan */}
+          {/* Brand Logo & Tagline */}
           <div className="flex items-center space-x-3 text-left">
             <div>
-              <h1 className="text-sm font-display font-bold tracking-widest text-zinc-100 uppercase flex items-center space-x-1.5">
+              <h1 className="text-base font-display font-black tracking-widest text-zinc-100 uppercase flex items-center space-x-1.5">
                 <span>Wav</span>
                 <span className="text-amber-500">Master</span>
               </h1>
-              <p className="text-[10px] font-mono text-zinc-500 tracking-wider">
-                BY WAVORA LIVE
+              <p className="text-[9px] font-mono text-zinc-500 tracking-wider">
+                BY WAVORA LIVE &bull; AUDIO STUDIO
               </p>
             </div>
           </div>
 
-          {/* Active Navigation Switcher */}
-          <div className="flex bg-zinc-900/50 p-1 rounded-lg border border-zinc-800">
+          {/* Simple Clean Navigation Tabs */}
+          <div className="flex bg-zinc-900/60 p-1 rounded-xl border border-zinc-800/80">
             <button
+              id="header-tab-manual"
               onClick={() => setActiveTab("manual")}
-              className={`flex items-center space-x-2 px-5 py-1.5 rounded-md text-xs font-mono font-bold tracking-widest transition-all ${
+              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold tracking-wider transition-all cursor-pointer ${
                 activeTab === "manual"
-                  ? "bg-amber-500/10 text-amber-500 border border-amber-500/30 shadow-md"
+                  ? "bg-amber-500/15 text-amber-500 border border-amber-500/30 shadow-sm"
                   : "text-zinc-400 hover:text-zinc-100 border border-transparent"
               }`}
             >
               <Sliders className="size-3.5" />
               <span>MANUAL LAB</span>
             </button>
+            
             <button
+              id="header-tab-ai"
               onClick={() => setActiveTab("ai")}
-              className={`flex items-center space-x-2 px-5 py-1.5 rounded-md text-xs font-mono font-bold tracking-widest transition-all ${
+              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold tracking-wider transition-all cursor-pointer ${
                 activeTab === "ai"
-                  ? "bg-amber-500/10 text-amber-500 border border-amber-500/30 shadow-md"
+                  ? "bg-amber-500/15 text-amber-500 border border-amber-500/30 shadow-sm"
                   : "text-zinc-400 hover:text-zinc-100 border border-transparent"
               }`}
             >
               <Sparkles className="size-3.5" />
               <span>AI NEURAL ENGINE</span>
             </button>
+
+            <button
+              id="header-tab-pro"
+              onClick={() => setActiveTab("pro")}
+              className={`flex items-center space-x-1.5 px-3.5 py-1.5 rounded-lg text-xs font-mono font-bold tracking-wider transition-all cursor-pointer ${
+                activeTab === "pro"
+                  ? "bg-amber-500/15 text-amber-500 border border-amber-500/30 shadow-sm"
+                  : "text-zinc-400 hover:text-zinc-100 border border-transparent"
+              }`}
+            >
+              <Music className="size-3.5" />
+              <span>PRO DESK</span>
+            </button>
           </div>
 
-          {/* Session Health metrics */}
-          <div className="text-[10px] font-mono flex items-center space-x-3 bg-zinc-950 px-3 py-1.5 rounded border border-zinc-800/80">
-            <div className="text-left">
-              <span className="text-zinc-500 uppercase">SESSION: </span>
-              <span className={loadedBuffer ? "text-[#f59e0b] font-bold" : "text-zinc-500"}>
-                {loadedFile ? "READY // " + loadedFile.name.substring(0, 16) + "..." : "LOAD EMPTY"}
+          {/* Theme Selector Option */}
+          <div className="flex items-center space-x-2">
+            <div className="flex items-center bg-zinc-950 p-1 rounded-lg border border-zinc-800 text-[11px] font-mono">
+              <span className="text-zinc-500 px-2 flex items-center space-x-1">
+                <Palette className="size-3 text-amber-500" />
+                <span className="hidden sm:inline">THEME:</span>
               </span>
+              
+              <button
+                onClick={() => setTheme("dark")}
+                className={`px-2 py-1 rounded transition-all cursor-pointer flex items-center space-x-1 ${
+                  theme === "dark" 
+                    ? "bg-amber-500/20 text-amber-400 font-bold border border-amber-500/30" 
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+                title="Dark Obsidian Studio Theme"
+              >
+                <Moon className="size-3" />
+                <span>Dark</span>
+              </button>
+
+              <button
+                onClick={() => setTheme("warm")}
+                className={`px-2 py-1 rounded transition-all cursor-pointer flex items-center space-x-1 ${
+                  theme === "warm" 
+                    ? "bg-amber-500/20 text-amber-400 font-bold border border-amber-500/30" 
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+                title="Analog Vintage Warm Theme"
+              >
+                <Flame className="size-3 text-amber-500" />
+                <span>Warm</span>
+              </button>
+
+              <button
+                onClick={() => setTheme("oled")}
+                className={`px-2 py-1 rounded transition-all cursor-pointer flex items-center space-x-1 ${
+                  theme === "oled" 
+                    ? "bg-cyan-500/20 text-cyan-400 font-bold border border-cyan-500/30" 
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+                title="Midnight Pure OLED Dark Theme"
+              >
+                <Zap className="size-3 text-cyan-400" />
+                <span>OLED</span>
+              </button>
+
+              <button
+                onClick={() => setTheme("light")}
+                className={`px-2 py-1 rounded transition-all cursor-pointer flex items-center space-x-1 ${
+                  theme === "light" 
+                    ? "bg-amber-500/20 text-amber-600 font-bold border border-amber-500/30" 
+                    : "text-zinc-400 hover:text-zinc-200"
+                }`}
+                title="Clean Light Studio Theme"
+              >
+                <Sun className="size-3 text-amber-500" />
+                <span>Light</span>
+              </button>
             </div>
           </div>
 
@@ -328,234 +336,61 @@ export default function App() {
       </header>
 
       {/* Main Container Screen */}
-      <main className="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 relative">
+      <main className="flex-grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 relative">
         
-        {/* Dynamic Studio Layout Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          
-          {/* Main Core Studio Desk (Left Area) */}
-          <div className="lg:col-span-8 xl:col-span-9 transition-all duration-300">
-            {activeTab === "manual" ? (
-              <ManualMastering 
-                engine={engineRef.current} 
-                onTrackLoaded={handleTrackLoaded}
-                onSaveProject={handleSaveProject}
-                loadedBuffer={loadedBuffer}
-                loadedFile={loadedFile}
-                loadedAnalytics={loadedAnalytics}
-              />
-            ) : (
-              <AIMastering 
-                engine={engineRef.current} 
-                onTrackLoaded={handleTrackLoaded}
-                loadedBuffer={loadedBuffer}
-                loadedFile={loadedFile}
-                loadedAnalytics={loadedAnalytics}
-              />
-            )}
-          </div>
-
-          {/* Wave.Cloud Companion Library (Right Area) */}
-          <div className="lg:col-span-4 xl:col-span-3 space-y-6">
-            
-            {/* Cloud panel module */}
-            <div className="bg-[#0c0c0e] border border-zinc-800 rounded-xl p-5 shadow-2xl relative overflow-hidden flex flex-col">
-              
-              {/* Cloud branding glow bar */}
-              <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-yellow-500 to-orange-500" />
-              
-              <div className="flex justify-between items-center mb-4">
-                <div className="flex items-center space-x-2 text-left">
-                  <Cloud className="size-4 text-amber-500" />
-                  <span className="text-xs font-mono font-bold tracking-widest text-zinc-100 uppercase">
-                    Wave.Cloud
-                  </span>
-                </div>
-                <button
-                  onClick={() => {
-                    fetchSupabaseFileList();
-                    fetchSupabaseProjects();
-                  }}
-                  disabled={isSyncingCloud}
-                  className="p-1 rounded bg-zinc-900 border border-zinc-800 hover:border-amber-500/30 text-zinc-400 hover:text-amber-500 transition-all cursor-pointer disabled:opacity-50"
-                  title="Synchronize track library"
-                >
-                  <RefreshCw className={`size-3.5 ${isSyncingCloud ? "animate-spin" : ""}`} />
-                </button>
-              </div>
-
-              {/* Uploading progress status display */}
-              {isUploading && (
-                <div className="mb-4 p-3 rounded bg-amber-500/5 border border-amber-500/20 text-left animate-pulse space-y-2">
-                  <div className="flex items-center space-x-2 text-xs font-mono text-amber-500 font-bold">
-                    <Database className="size-3.5 animate-bounce" />
-                    <span>SYNCING WITH WAVE.CLOUD...</span>
-                  </div>
-                  <div className="w-full bg-zinc-900 h-1 rounded overflow-hidden">
-                    <div className="bg-amber-500 h-full animate-[progress_2s_infinite] w-2/3" />
-                  </div>
-                  <p className="text-[9px] font-mono text-zinc-500">{uploadStatus}</p>
-                </div>
-              )}
-
-              {/* Upload Success message (if any status exists after finishing) */}
-              {!isUploading && uploadStatus && (
-                <div className="mb-4 p-2.5 rounded bg-amber-500/10 border border-amber-500/30 text-left">
-                  <p className="text-[10px] font-mono text-amber-500 flex items-center space-x-1.5">
-                    <Check className="size-3 flex-shrink-0" />
-                    <span className="truncate">{uploadStatus}</span>
-                  </p>
-                </div>
-              )}
-
-              {/* Cloud Saved Projects list */}
-              <div className="space-y-2 border-t border-zinc-800/60 pt-4 text-left">
-                <h4 className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-2 font-bold">
-                  Saved Sessions ({cloudProjects.length})
-                </h4>
-
-                {cloudProjects.length === 0 ? (
-                  <div className="py-4 text-center bg-zinc-950/50 rounded-lg border border-dashed border-zinc-850 p-4">
-                    <p className="text-[10px] font-mono text-zinc-500 leading-normal">
-                      No saved mastering sessions found in database.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
-                    {cloudProjects.map((project) => {
-                      const isThisLoading = isLoadingFromCloud && loadingTrackName === project.track_name;
-                      const displayDate = project.created_at 
-                        ? new Date(project.created_at).toLocaleDateString() 
-                        : "Unknown";
-
-                      return (
-                        <div 
-                          key={project.id}
-                          className="p-2.5 rounded bg-zinc-950 hover:bg-amber-500/5 border border-zinc-850 hover:border-amber-500/30 transition-all flex justify-between items-center gap-1 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-mono text-amber-500 font-bold truncate text-[11px]" title={project.name}>
-                              {project.name}
-                            </p>
-                            <p className="text-[9px] text-zinc-500 font-mono mt-0.5 truncate" title={project.track_name}>
-                              {project.track_name}
-                            </p>
-                            <p className="text-[8px] text-zinc-600 font-mono mt-0.5">
-                              Created: {displayDate}
-                            </p>
-                          </div>
-                          
-                          <div className="flex items-center space-x-1 border-l border-zinc-850/50 pl-2">
-                            <button
-                              onClick={() => handleLoadFromCloud({ name: project.track_name, url: project.track_url }, project.settings)}
-                              disabled={isLoadingFromCloud}
-                              className="px-2 py-1 rounded bg-amber-500/10 hover:bg-amber-500 hover:text-black border border-amber-500/20 text-amber-500 font-mono font-bold text-[9px] uppercase tracking-wide transition-all cursor-pointer disabled:opacity-50"
-                            >
-                              {isThisLoading ? "Loading..." : "Load"}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Cloud tracks history list */}
-              <div className="space-y-2 border-t border-zinc-800/60 pt-4 text-left">
-                <h4 className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest mb-2 font-bold">
-                  Stored Tracks Library ({cloudTracks.length})
-                </h4>
-
-                {cloudTracks.length === 0 ? (
-                  <div className="py-8 text-center bg-zinc-950/50 rounded-lg border border-dashed border-zinc-850 p-4">
-                    <Music className="size-5 text-zinc-700 mx-auto mb-1.5" />
-                    <p className="text-[10px] font-mono text-zinc-500 leading-normal">
-                      No files loaded to state. Files uploaded in main desk stream automatically.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="max-h-64 overflow-y-auto space-y-1.5 pr-1">
-                    {cloudTracks.map((track) => {
-                      const isThisLoading = isLoadingFromCloud && loadingTrackName === track.name;
-                      const sizeMb = (track.size / (1024 * 1024)).toFixed(2);
-                      const displayDate = track.created_at 
-                        ? new Date(track.created_at).toLocaleDateString() 
-                        : "Unknown";
-
-                      return (
-                        <div 
-                          key={track.name}
-                          className="p-2.5 rounded bg-zinc-950 hover:bg-[#121215] border border-zinc-850 hover:border-zinc-800 transition-all flex justify-between items-center gap-1 text-xs"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <p className="font-mono text-zinc-200 font-bold truncate text-[11px]" title={track.name}>
-                              {track.name.substring(14) || track.name}
-                            </p>
-                            <p className="text-[9px] text-zinc-500 font-mono mt-0.5">
-                              {sizeMb} MB // Created: {displayDate}
-                            </p>
-                          </div>
-                          
-                          <div className="flex items-center space-x-1 border-l border-zinc-850/50 pl-2">
-                            <button
-                              onClick={() => handleLoadFromCloud(track)}
-                              disabled={isLoadingFromCloud}
-                              className="px-2 py-1 rounded bg-amber-500/10 hover:bg-amber-500 hover:text-black border border-amber-500/20 text-amber-500 font-mono font-bold text-[9px] uppercase tracking-wide transition-all cursor-pointer disabled:opacity-50"
-                            >
-                              {isThisLoading ? "Loading..." : "Load"}
-                            </button>
-                            <button
-                              onClick={() => handleDeleteFromCloud(track.name)}
-                              disabled={isLoadingFromCloud}
-                              className="p-1 rounded hover:bg-red-500/10 text-zinc-600 hover:text-red-400 hover:shadow-inner transition-all cursor-pointer disabled:opacity-50"
-                              title="Delete from Wave.Cloud storage"
-                            >
-                              <Trash2 className="size-3" />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-            </div>
-
-          </div>
-
+        {/* Core Studio Workspace */}
+        <div className="w-full">
+          {activeTab === "manual" ? (
+            <ManualMastering 
+              engine={engineRef.current} 
+              onTrackLoaded={handleTrackLoaded}
+              onSaveProject={handleSaveProject}
+              loadedBuffer={loadedBuffer}
+              loadedFile={loadedFile}
+              loadedAnalytics={loadedAnalytics}
+            />
+          ) : activeTab === "ai" ? (
+            <AIMastering 
+              engine={engineRef.current} 
+              onTrackLoaded={handleTrackLoaded}
+              loadedBuffer={loadedBuffer}
+              loadedFile={loadedFile}
+              loadedAnalytics={loadedAnalytics}
+            />
+          ) : (
+            <ProfessionalDesk />
+          )}
         </div>
 
-        {/* How It Works collapsible informative module */}
-        <div className="mt-12 bg-[#0a0a0c] border border-zinc-800/50 rounded-xl p-6 text-left max-w-4xl mx-auto space-y-4 shadow-xl">
-          <h3 className="text-xs font-mono font-bold tracking-widest text-[#f59e0b] flex items-center space-x-2 uppercase">
-            <HelpCircle className="size-4 shrink-0 text-amber-500" />
-            <span>Mastering Chain documentation</span>
+        {/* Simplified Mastering Chain Documentation */}
+        <div className="mt-10 bg-[#0a0a0c] border border-zinc-800/60 rounded-xl p-5 text-left max-w-4xl mx-auto space-y-3 shadow-lg">
+          <h3 className="text-xs font-mono font-bold tracking-widest text-amber-500 flex items-center space-x-2 uppercase">
+            <HelpCircle className="size-4 shrink-0" />
+            <span>Mastering Signal Flow</span>
           </h3>
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4 text-xs">
-            <div className="space-y-1">
-              <p className="font-mono font-bold text-zinc-100 uppercase">1. Spectral Clean-cut</p>
-              <p className="text-zinc-400 font-sans leading-relaxed">
-                Clears subsonic noise and visual DC offset rumble. It sets clean room headroom before dynamic processing hooks.
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div className="space-y-1 bg-zinc-950/40 p-3 rounded-lg border border-zinc-850">
+              <p className="font-mono font-bold text-zinc-100 uppercase text-[11px]">1. Spectral Cut</p>
+              <p className="text-zinc-400 leading-relaxed text-[11px]">
+                Clears subsonic rumble and DC offset for clean headroom.
               </p>
             </div>
-            <div className="space-y-1">
-              <p className="font-mono font-bold text-zinc-100 uppercase">2. Parametric EQ</p>
-              <p className="text-zinc-400 font-sans leading-relaxed">
-                Applies peaking / shelving curves allowing surgical low-gain heat, mid-presence control, and high register sparkle.
+            <div className="space-y-1 bg-zinc-950/40 p-3 rounded-lg border border-zinc-850">
+              <p className="font-mono font-bold text-zinc-100 uppercase text-[11px]">2. Parametric EQ</p>
+              <p className="text-zinc-400 leading-relaxed text-[11px]">
+                Adjusts low-end warmth, mid presence, and high sparkle.
               </p>
             </div>
-            <div className="space-y-1">
-              <p className="font-mono font-bold text-zinc-100 uppercase">3. Mid/Side Spatializer</p>
-              <p className="text-zinc-400 font-sans leading-relaxed">
-                Splits signal blocks into Mid (Mono) and Sides. It boosts side fields for extreme wideness without inducing phase cancel.
+            <div className="space-y-1 bg-zinc-950/40 p-3 rounded-lg border border-zinc-850">
+              <p className="font-mono font-bold text-zinc-100 uppercase text-[11px]">3. Stereo Width</p>
+              <p className="text-zinc-400 leading-relaxed text-[11px]">
+                Mid/Side separation expands stereo image without phase issues.
               </p>
             </div>
-            <div className="space-y-1">
-              <p className="font-mono font-bold text-zinc-100 uppercase">4. Brickwall Limiter</p>
-              <p className="text-zinc-400 font-sans leading-relaxed">
-                Drives RMS sound density relative to strict maximum digital ceilings. This prevents clipping while maximizing release loudness.
+            <div className="space-y-1 bg-zinc-950/40 p-3 rounded-lg border border-zinc-850">
+              <p className="font-mono font-bold text-zinc-100 uppercase text-[11px]">4. Brickwall Limiter</p>
+              <p className="text-zinc-400 leading-relaxed text-[11px]">
+                Drives RMS sound volume up to digital ceiling without clipping.
               </p>
             </div>
           </div>
@@ -563,33 +398,39 @@ export default function App() {
 
       </main>
 
-      {/* Global Status Footer Indicator */}
-      <footer className="border-t border-zinc-800/50 bg-[#050506] py-4">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col md:flex-row justify-between items-center text-[10px] font-mono text-zinc-500 gap-2">
+      {/* Simplified Footer Indicator */}
+      <footer className="border-t border-zinc-800/60 bg-[#050506] py-3.5">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row justify-between items-center text-[10px] font-mono text-zinc-500 gap-2">
           <div className="flex items-center space-x-4">
             <span className="flex items-center space-x-1">
               <Server className="size-3 text-amber-500" />
               <span>ENGINE: <span className="text-zinc-300 font-bold">{engineStatus}</span></span>
             </span>
-            <span className="flex items-center space-x-1.5">
-              <span className="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>
-              <span>CPU 4%</span>
-            </span>
             <span className="flex items-center space-x-1">
               <GitBranch className="size-3 text-amber-500" />
-              <span>COGNITIVE ACCELERATION: <span className="text-zinc-300 font-bold">ACTIVE</span></span>
+              <span>PROCESSING: <span className="text-zinc-300 font-bold">READY</span></span>
             </span>
           </div>
 
           <div className="flex items-center space-x-4">
-            <span>SECURE OFFLINE ANALOG-MODELED COMPILER</span>
-            <span className="flex items-center space-x-1 uppercase text-zinc-650">
-              <Lock className="size-2.5 text-zinc-600" />
-              <span>AES-256</span>
-            </span>
+            <span>WAVMASTER AUDIO ENGINE</span>
+            <button
+              onClick={() => setIsAdminOpen(true)}
+              className="flex items-center space-x-1 uppercase text-zinc-600 hover:text-amber-500 transition-colors cursor-pointer bg-transparent border-0 p-0"
+              title="Admin Console"
+            >
+              <Lock className="size-2.5" />
+              <span>ADMIN</span>
+            </button>
           </div>
         </div>
       </footer>
+
+      {/* Hidden Admin Management Console */}
+      <AdminPanel 
+        isOpen={isAdminOpen} 
+        onClose={() => setIsAdminOpen(false)} 
+      />
 
     </div>
   );
